@@ -27,9 +27,8 @@ import {
   CloudUpload
 } from 'lucide-react';
 
-// Paste your Supabase URL and Publishable Key here
-const DEFAULT_SUPABASE_URL = 'https://lqtujjntgavgadnbgfyj.supabase';
-const DEFAULT_SUPABASE_KEY = 'sb_publishable_JNdRj7FV34qyEDkj4FDSqA_aUu-jRgu'
+const DEFAULT_SUPABASE_URL = 'https://lqtujjntgavgadnbgfyj.supabase.co';
+const DEFAULT_SUPABASE_KEY = 'sb_publishable_JNdRj7FV34qyEDkj4FDSqA_aUu-jRgu';
 
 const THEMES = {
   obsidian: {
@@ -202,4 +201,166 @@ export default function App() {
   // Saved Submissions, Offline Queue & Audit Logs
   const [submissions, setSubmissions] = useState(() => {
     try {
-      return JSON.parse(localStorage.get
+      return JSON.parse(localStorage.getItem('of_cached_subs') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [offlineQueue, setOfflineQueue] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('of_offline_queue') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [auditLogs, setAuditLogs] = useState([
+    { logged_at: 'Ready', actor: 'System', event: 'Zero-Document-Storage & Camera/Upload Intake Active', status: 'Allowed' },
+  ]);
+
+  useEffect(() => {
+    localStorage.setItem('of_cached_subs', JSON.stringify(submissions));
+  }, [submissions]);
+
+  useEffect(() => {
+    localStorage.setItem('of_offline_queue', JSON.stringify(offlineQueue));
+  }, [offlineQueue]);
+
+  useEffect(() => {
+    return () => {
+      if (cameraPreviewUrl) URL.revokeObjectURL(cameraPreviewUrl);
+    };
+  }, [cameraPreviewUrl]);
+
+  const clearEphemeralMedia = () => {
+    if (cameraPreviewUrl) {
+      URL.revokeObjectURL(cameraPreviewUrl);
+      setCameraPreviewUrl('');
+    }
+    setEphemeralFileName('');
+    setCaptureSource('');
+  };
+
+  const syncFromCloud = async () => {
+    if (!supabase) {
+      setDbStatus('offline');
+      return;
+    }
+    setDbStatus('syncing');
+
+    if (offlineQueue.length > 0) {
+      const { error: pushErr } = await supabase.from('omni_form_submissions').upsert(offlineQueue);
+      if (!pushErr) {
+        setOfflineQueue([]);
+      }
+    }
+
+    const [subRes, logRes] = await Promise.all([
+      supabase.from('omni_form_submissions').select('*').order('created_at', { ascending: false }).limit(30),
+      supabase.from('omni_audit_logs').select('*').order('created_at', { ascending: false }).limit(25),
+    ]);
+
+    if (!subRes.error && subRes.data) {
+      setSubmissions(subRes.data);
+      setDbStatus('live');
+    } else {
+      setDbStatus('offline');
+    }
+    if (!logRes.error && logRes.data?.length) setAuditLogs(logRes.data);
+  };
+
+  useEffect(() => {
+    syncFromCloud();
+  }, [supabase]);
+
+  const recordAudit = async (event, status = 'Allowed') => {
+    const logged_at = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const entry = { logged_at, actor: reviewerName, event, status };
+    setAuditLogs((prev) => [entry, ...prev]);
+    if (supabase) {
+      try {
+        await supabase.from('omni_audit_logs').insert([entry]);
+      } catch {}
+    }
+  };
+
+  const handleTemplateChange = (newKey) => {
+    stopGuidance();
+    setTemplateKey(newKey);
+    setFormData({});
+    setHasExtracted(false);
+    setEditingSubmissionId(null);
+    clearEphemeralMedia();
+  };
+
+  const speakGuidance = async () => {
+    const docsText = activeTemplate.docs[voiceLang];
+    const privacyText = PRIVACY_SCRIPTS[voiceLang].privacyNotice;
+    const fullText = `${docsText} ${privacyText}`;
+    setIsSpeaking(true);
+    try {
+      await TextToSpeech.speak({ text: fullText, lang: voiceLang, rate: 0.95, pitch: 1.0 });
+    } catch {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(fullText);
+        utter.lang = voiceLang;
+        utter.onend = () => setIsSpeaking(false);
+        window.speechSynthesis.speak(utter);
+        return;
+      }
+    }
+    setIsSpeaking(false);
+  };
+
+  const stopGuidance = async () => {
+    setIsSpeaking(false);
+    try {
+      await TextToSpeech.stop();
+    } catch {}
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  };
+
+  const handleConsent = (accepted) => {
+    stopGuidance();
+    if (accepted) {
+      setConsentStatus('accepted');
+      recordAudit(`Applicant ACCEPTED zero-storage voice consent (${PRIVACY_SCRIPTS[voiceLang].label})`);
+    } else {
+      setConsentStatus('declined');
+      setFormData({});
+      setHasExtracted(false);
+      setEditingSubmissionId(null);
+      clearEphemeralMedia();
+      recordAudit('Applicant DECLINED consent — camera/upload locked & RAM cleared', 'Denied');
+    }
+  };
+
+  const handleDocumentOrCameraInput = async (e, mode) => {
+    const file = e.target.files?.[0];
+    if (!file || consentStatus !== 'accepted') return;
+
+    clearEphemeralMedia();
+    setExtracting(true);
+    setCaptureSource(mode);
+    setEphemeralFileName(
+      mode === 'camera'
+        ? `Camera_Capture_${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.jpg`
+        : file.name
+    );
+    setEditingSubmissionId(null);
+
+    if (mode === 'camera' || file.type.startsWith('image/')) {
+      const tempUrl = URL.createObjectURL(file);
+      setCameraPreviewUrl(tempUrl);
+    }
+
+    let extracted = {};
+    try {
+      if (file.type.startsWith('text/') || file.name.endsWith('.json') || file.name.endsWith('.csv')) {
+        const text = await file.text();
+        const getMatch = (regex) => (text.match(regex)?.[1] || '').trim();
+        extracted = {
+          fullName: getMatch(/(?:name|applicant|student)\s*[:=-]\s*([^\n,]+)/i),
+          govId: getMatch(/(?:id|uid|number)\s*[:=-]\s*([\d\s]{6,16})/i).replace(/\s+/g, ''),
+          mobile: getMatch(/(?:mobile|phone)\s*[:=-]\s*([\d+\s-]{10,15})/i).replace(/\D/g, '').slice(-10),
+          villageDistrict: getMatch(/(?:village|
