@@ -1,7 +1,13 @@
-@import "tailwindcss";
+body {
+  -webkit-tap-highlight-color: transparent;
+}
 
-@layer base {
+@media print {
   body {
-    -webkit-tap-highlight-color: transparent;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .no-print {
+    display: none !important;
   }
 }

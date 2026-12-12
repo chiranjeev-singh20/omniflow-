@@ -1,8 +1,0 @@
-{
-  "appId": "com.omniflow.enterprise",
-  "appName": "OMNI FLOW",
-  "webDir": "dist",
-  "server": {
-    "androidScheme": "https"
-  }
-}
